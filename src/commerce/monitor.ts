@@ -491,6 +491,8 @@ export function createMonitor(deps: CommerceDeps) {
         ...(plan === "audit" ? {} : { renew: `${resourceUrl}?enrollment=${e.id}${qs}` }), endpoints: planEndpoints(e, plan, per ? qty.endpoints : null).map(epView),
         seller_page: `${base}/v1/monitor/sellers/${e.id}`, status_page: `${base}/v1/monitor/status/${e.id}`, badge: `${base}/v1/monitor/badge/${e.id}.svg`,
         ...(def.legacy ? { legacy: "Grandfathered plan id; consider a Watch tier at renewal." } : {}),
+        // A new term that starts now (not a prepaid renewal stacked after a running term) gets its first test-buy straight away.
+        ...(plan !== "audit" && row.starts_at <= t ? { first_test_buy: { status: "due_now", detail: "Queued for Lumi's test-buy runner as soon as the payment is recorded." } } : {}),
         note: plan === "audit" ? "The audit runs within 48 h; the signed report appears on your seller page (full report with your management token)." : "First test-buy within 24 h. Alerts go to the webhook/email given at enrolment.",
       }, NO_STORE);
     });
@@ -721,7 +723,7 @@ export function createMonitor(deps: CommerceDeps) {
               plan_id: p.id, plan: p.plan, enrollment_id: e.id, network: chain.network, pay_to: chain.pay_to, ...(chain.proven ? {} : { pay_to_proven: false }),
               endpoint: { url: ep.url, method: ep.method, ...(ep.body ? { body: ep.body } : {}) },
               mode: buy ? "buy" : "quote_only", max_usd: buy ? Math.round(Math.min(tier.maxBuyUsd, price! * 1.15, left) * 1e6) / 1e6 : 0, enrolled_price_usd: price == null ? ep.price_usd : String(price),
-              funding: fundingOf(p.plan), ...(p.is_test ? { test: true } : {}),
+              funding: fundingOf(p.plan), ...(p.is_test ? { test: true } : {}), ...(done.length === 0 && mine.length === 0 ? { first_buy: true } : {}),
               ...(!buy ? { why: price == null ? "unpriced listing" : price > tier.maxBuyUsd ? `above the $${tier.maxBuyUsd} cap of ${tier.name}` : p.plan === "watch_plus_trial" ? `trial test-buy cap ($${WATCH_TRIAL.capUsd}) used` : "plan test-buy budget used" } : {}),
             });
             if (tasks.length >= 25) break;
@@ -739,7 +741,7 @@ export function createMonitor(deps: CommerceDeps) {
         if (buy) budgetLeft -= price!;
         tasks.push({
           plan_id: p.id, plan: p.plan, enrollment_id: e.id, network: e.network, pay_to: e.pay_to, endpoint: { url: ep.url, method: ep.method, ...(ep.body ? { body: ep.body } : {}) },
-          mode: buy ? "buy" : "quote_only", max_usd: buy ? Math.min(MONITOR_LIMITS.maxBuyUsd, price! * 1.15) : 0, enrolled_price_usd: ep.price_usd, ...(p.is_test ? { test: true } : {}),
+          mode: buy ? "buy" : "quote_only", max_usd: buy ? Math.min(MONITOR_LIMITS.maxBuyUsd, price! * 1.15) : 0, enrolled_price_usd: ep.price_usd, ...(p.is_test ? { test: true } : {}), ...(mine.length === 0 ? { first_buy: true } : {}),
           ...(!buy ? { why: price == null ? "unpriced listing" : price > MONITOR_LIMITS.maxBuyUsd ? "above the $0.10 cap" : "plan test-buy budget used" } : {}),
         });
         if (tasks.length >= 25) break;
@@ -747,7 +749,14 @@ export function createMonitor(deps: CommerceDeps) {
       if (tasks.length >= 25) break;
     }
     const packJobs = await packJobTasks(t);
-    return json(200, { kind: "monitor_due", generated_at: iso(t), tasks, ...(reportsDue.length ? { reports_due: reportsDue } : {}), pack_jobs: packJobs,
+    // Pack jobs are listed in `tasks` too (marked pack_job_id, funding "seller-funded (pack)"), so a runner that only reads
+    // `tasks` runs them. Runners that also read `pack_jobs` must de-duplicate on pack_job_id.
+    const packAsTasks = packJobs.map((j) => ({ ...j, start_asap: true }));
+    // Paid Watch / monitor plans only: the free trial is Lumi-funded and keeps its normal daily schedule.
+    const merged = [...packAsTasks, ...tasks.map((x) => ({ ...x, ...(x.first_buy && x.funding === "seller-funded" ? { start_asap: true } : {}) }))];
+    for (const x of merged) delete (x as any).first_buy;
+    const startAsap = merged.filter((x: any) => x.start_asap).length;
+    return json(200, { kind: "monitor_due", generated_at: iso(t), tasks: merged, start_asap: startAsap, ...(reportsDue.length ? { reports_due: reportsDue } : {}), pack_jobs: packJobs,
       ...(packJobs.length ? { pack_jobs_how: `Run each pack job as one test-buy (preflight the 402 first; never above max_usd), then POST ${base}/v1/owner/monitor/results with plan_id, endpoint and pack_job_id. Cancel a job you cannot run (fault on Lumi's side; the buy returns to the pack): POST ${base}/v1/owner/monitor/packs/cancel {job_id, note}.` } : {}),
       post_results: `${base}/v1/owner/monitor/results` }, NO_STORE);
   }

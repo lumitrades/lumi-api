@@ -173,8 +173,10 @@ describe("test-buy packs: purchase, balance, queue, fulfilment", () => {
     const e = await enroll(s);
     const r = await pay(s, `/v1/monitor/subscribe/retest_pack?enrollment=${e.enrollment_id}`);
     const due = await (await s.req("/v1/owner/monitor/due", { headers: auth })).json();
-    expect(due.tasks.filter((t: any) => t.plan === "retest_pack")).toHaveLength(0);
+    // Queued pack jobs are also listed in `tasks` (start_asap) so the operator runner picks them up; `pack_jobs` is kept.
+    expect(due.tasks.filter((t: any) => t.plan === "retest_pack")).toHaveLength(1);
     expect(due.pack_jobs).toHaveLength(1);
+    expect(due.start_asap).toBe(1);
     const job = due.pack_jobs[0];
     expect(job).toMatchObject({ pack_job_id: r.body.first_retest.job_id, plan_id: r.body.pack_id, mode: "buy", funding: "seller-funded (pack)" });
     expect(job.max_usd).toBeLessThanOrEqual(0.1);
@@ -197,6 +199,36 @@ describe("test-buy packs: purchase, balance, queue, fulfilment", () => {
     const bal = await (await s.req(`/v1/monitor/packs?enrollment=${e.enrollment_id}`, { headers: { Authorization: `Bearer ${e.management_token}` } })).json();
     expect(bal.balance.left).toBe(29);
   });
+  it("start_asap: a queued pack job and a new paid Watch plan's first test-buy are flagged; the free trial is not", async () => {
+    const store = new MemoryCommerceStore();
+    const s = setup({}, store);
+    await seededPay(s);
+    const e = await enroll(s);
+    const due0 = await (await s.req("/v1/owner/monitor/due", { headers: auth })).json();
+    expect(due0.start_asap).toBe(0);
+    const w = await pay(s, `/v1/monitor/subscribe/watch?enrollment=${e.enrollment_id}&endpoints=1&terms=1`);
+    expect(w.status).toBe(201);
+    expect(w.body.first_test_buy).toMatchObject({ status: "due_now" });
+    const due1 = await (await s.req("/v1/owner/monitor/due", { headers: auth })).json();
+    const wt = due1.tasks.filter((t: any) => t.plan === "watch");
+    expect(wt.length).toBeGreaterThan(0);
+    expect(wt.every((t: any) => t.start_asap === true)).toBe(true);
+    expect(wt.every((t: any) => !("first_buy" in t))).toBe(true);
+    const p = await pay(s, `/v1/monitor/subscribe/founder_pack?enrollment=${e.enrollment_id}`);
+    expect(p.status).toBe(201);
+    const due2 = await (await s.req("/v1/owner/monitor/due", { headers: auth })).json();
+    const pj = due2.tasks.filter((t: any) => t.pack_job_id);
+    expect(pj).toHaveLength(1);
+    expect(pj[0]).toMatchObject({ pack_job_id: p.body.first_retest.job_id, start_asap: true, mode: "buy" });
+    expect(due2.start_asap).toBe(wt.length + 1);
+    // record the Watch first test-buy: it is no longer a "first" buy
+    const t = wt[0];
+    const res = await (await s.post("/v1/owner/monitor/results", { results: [{ enrollment_id: e.enrollment_id, plan_id: t.plan_id, endpoint: t.endpoint.url, ts: s.now(), network: t.network, tx_hash: "B".repeat(64), http_status: 200, data_returned: true, cost_usd: 0.003, outcome: "delivered" }] }, auth)).json();
+    expect(res.recorded[0].run_id).toBeTruthy();
+    const due3 = await (await s.req("/v1/owner/monitor/due", { headers: auth })).json();
+    expect(due3.tasks.filter((x: any) => x.plan === "watch" && x.start_asap)).toHaveLength(0);
+  });
+
   it("pack results date the seller badge like any counted buy: one per endpoint per UTC day, failures count, paid label", async () => {
     const store = new MemoryCommerceStore();
     const s = setup({}, store);
