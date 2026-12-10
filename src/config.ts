@@ -113,6 +113,14 @@ export interface Env {
   ACCEPT_STELLAR_USDC?: string;
   /** Horizon base URL used to verify Stellar test-buy transactions (default https://horizon.stellar.org). */
   STELLAR_HORIZON_URL?: string;
+  /** Incentiv Mainnet USDC over x402 (schemes incentiv-eoa-tx / incentiv-userop). Unset = the option is off. Address only. */
+  INCENTIV_PAY_TO?: string;
+  /** Incentiv x402 facilitator base URL (default https://x402.incentiv.io; keyless, buyer pays network gas). */
+  INCENTIV_FACILITATOR_URL?: string;
+  /** Comma-separated paid routes that offer Incentiv USDC (default "vendor_report"). */
+  INCENTIV_ROUTES?: string;
+  /** "false" disables the Incentiv USDC option even when INCENTIV_PAY_TO is set. Default on. */
+  ACCEPT_INCENTIV_USDC?: string;
   /** Durable Object namespace for the strongly-consistent invoice replay guard (recommended). */
   INVOICE_GUARD?: DurableObjectNamespaceLike;
   /** Optional KV namespace used as a weaker (eventually consistent) replay guard. */
@@ -298,6 +306,9 @@ export interface Config {
   evm?: EvmOption;
   /** Stellar USDC option (x402 `exact`, SEP-41 transfer, facilitator-sponsored fees), offered after Base. Undefined = off. */
   stellar?: StellarOption;
+  /** Incentiv Mainnet USDC option (x402 schemes incentiv-eoa-tx and incentiv-userop), offered last, only on
+   *  `incentiv.routes`. Undefined = off. */
+  incentiv?: IncentivOption;
   /** GET /v1/verdict sold over x402 (VERDICT_PRICING = "paid"); false = free alias of /v1/check, not listed as a paid resource. */
   verdictPaid?: boolean;
   /** FIRST_HV_REFUND === "on" (default off). */
@@ -449,6 +460,80 @@ function stellarConfig(env: Env): StellarOption | undefined {
     facilitatorUrl: (env.STELLAR_FACILITATOR_URL || STELLAR_FACILITATOR_URL).replace(/\/+$/, ""),
     apiKey,
     explorer: net.explorer,
+    prices,
+    amounts,
+  };
+}
+
+/**
+ * Incentiv Mainnet (chain 24101). Its USDC (bridged, 6 decimals) has neither EIP-3009 nor EIP-2612, so the standard `exact`
+ * scheme does not work there; Incentiv publishes two x402 v2 schemes instead: `incentiv-eoa-tx` (the buyer's wallet signs a
+ * USDC transfer transaction, gas in CENT) and `incentiv-userop` (an Incentiv smart account signs an ERC-4337 user operation).
+ * Both are a direct USDC transfer by the payer to payTo, verified and submitted by Incentiv's keyless facilitator.
+ * Sources: https://incentiv.io/docs/developers/x402.html and the scheme spec
+ * https://github.com/IncentivNetwork/incentiv-x402-public/blob/4e3feeec41c88130100b25467c850e168dd771fe/docs/SPEC.md
+ */
+export const INCENTIV = {
+  network: "eip155:24101",
+  chainId: 24101,
+  networkName: "Incentiv",
+  asset: "0x16e43840d8D79896A389a3De85aB0B0210C05685",
+  decimals: 6,
+  /** ERC-4337 v0.7 EntryPoint (`extra.entryPoint` of the incentiv-userop option). */
+  entryPoint: "0x3eC61c5633BBD7Afa9144C6610930489736a72d4",
+  facilitatorUrl: "https://x402.incentiv.io",
+  explorer: "https://explorer.incentiv.io/tx/",
+  schemes: ["incentiv-eoa-tx", "incentiv-userop"],
+} as const;
+
+export type IncentivScheme = (typeof INCENTIV.schemes)[number];
+
+export interface IncentivOption {
+  network: typeof INCENTIV.network;
+  networkName: "Incentiv";
+  payTo: string;
+  asset: string;
+  decimals: 6;
+  entryPoint: string;
+  facilitatorUrl: string;
+  explorer: string;
+  /** Paid routes that offer Incentiv USDC. */
+  routes: PaidRoute[];
+  /** Decimal USDC prices per route (same USD prices as Base USDC). */
+  prices: Record<PaidRoute, string>;
+  /** Atomic USDC amounts (6 decimals) per route. */
+  amounts: Record<PaidRoute, string>;
+}
+
+/** Routes that offer Incentiv USDC when INCENTIV_ROUTES is unset: the full vendor report only. */
+export const DEFAULT_INCENTIV_ROUTES: readonly PaidRoute[] = ["vendor_report"];
+
+function incentivConfig(env: Env): IncentivOption | undefined {
+  const e = env as Record<string, string | undefined>;
+  const payTo = (env.INCENTIV_PAY_TO || "").trim();
+  if (!payTo || (env.ACCEPT_INCENTIV_USDC ?? "true").trim().toLowerCase() === "false") return undefined;
+  if (!EVM_ADDRESS.test(payTo) || /^0x0{40}$/.test(payTo)) throw new Error("INCENTIV_PAY_TO must be a 0x EVM address");
+  const raw = (env.INCENTIV_ROUTES ?? "").trim();
+  const routes = raw ? raw.split(",").map((x) => x.trim()).filter(Boolean) : [...DEFAULT_INCENTIV_ROUTES];
+  const bad = routes.filter((x) => !(PAID_ROUTES as string[]).includes(x));
+  if (bad.length) throw new Error(`INCENTIV_ROUTES: unknown route(s) ${bad.join(", ")} (use ${PAID_ROUTES.join(", ")})`);
+  const prices = {} as Record<PaidRoute, string>;
+  const amounts = {} as Record<PaidRoute, string>;
+  for (const r of PAID_ROUTES) {
+    const R = r.toUpperCase();
+    prices[r] = iouValue(e[`PRICE_${R}_INCENTIV_USDC`] || e[`PRICE_${R}_BASE_USDC`] || e[`PRICE_${R}_USDC`] || DEFAULT_PRICES[r].usd);
+    amounts[r] = usdcToAtomic(prices[r]);
+  }
+  return {
+    network: INCENTIV.network,
+    networkName: INCENTIV.networkName,
+    payTo,
+    asset: INCENTIV.asset,
+    decimals: INCENTIV.decimals,
+    entryPoint: INCENTIV.entryPoint,
+    facilitatorUrl: (env.INCENTIV_FACILITATOR_URL || INCENTIV.facilitatorUrl).replace(/\/+$/, ""),
+    explorer: INCENTIV.explorer,
+    routes: routes as PaidRoute[],
     prices,
     amounts,
   };
@@ -655,6 +740,7 @@ export function loadConfig(env: Env): Config {
     publicBaseUrl: env.PUBLIC_BASE_URL?.replace(/\/+$/, "") || undefined,
     evm: evmConfig(env),
     stellar: stellarConfig(env),
+    incentiv: incentivConfig(env),
     usdPrices: Object.fromEntries(
       PAID_ROUTES.map((r) => {
         const R = r.toUpperCase();

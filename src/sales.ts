@@ -17,7 +17,7 @@ export const OWN_WALLETS = [
 export interface SaleEvent {
   route: string;
   routeKey?: string;
-  rail: "xrpl" | "base" | "stellar";
+  rail: "xrpl" | "base" | "stellar" | "incentiv";
   network: string;
   asset: string;
   /** Decimal units (XRP, not drops; USDC, not atomic). */
@@ -122,7 +122,7 @@ export class D1SalesStore implements SalesStore {
       ts: Number(x.ts),
       route: String(x.route),
       routeKey: (x.route_key as string) ?? null,
-      rail: x.rail as "xrpl" | "base" | "stellar",
+      rail: x.rail as "xrpl" | "base" | "stellar" | "incentiv",
       network: String(x.network),
       asset: String(x.asset),
       amount: String(x.amount),
@@ -262,7 +262,7 @@ export const DEFERRED_ALERT_WAIT_MS = 20_000;
 export const REFUSED_ALERT_NOTE = "REFUSED AT SETTLEMENT, no credit, needs owner review";
 
 export function alertText(r: SaleRow, note?: string): string {
-  return `${note ? `[${note}] ` : ""}Lumi sale: ${r.routeKey ?? r.route} paid ${r.amount} ${r.asset} on ${r.rail === "base" ? "Base" : r.rail === "stellar" ? "Stellar" : "XRPL"}${r.usd != null ? ` (~$${r.usd})` : ""}${r.isTest ? " [test wallet]" : ""} tx ${r.tx}`;
+  return `${note ? `[${note}] ` : ""}Lumi sale: ${r.routeKey ?? r.route} paid ${r.amount} ${r.asset} on ${r.rail === "base" ? "Base" : r.rail === "stellar" ? "Stellar" : r.rail === "incentiv" ? "Incentiv" : "XRPL"}${r.usd != null ? ` (~$${r.usd})` : ""}${r.isTest ? " [test wallet]" : ""} tx ${r.tx}`;
 }
 
 /** Webhook JSON: route, amount and tx only. Never includes payer, payerHmac or wallet. Email text already omits the wallet. */

@@ -16,7 +16,7 @@ import { STELLAR_HORIZON } from "./trust/verify";
 import { DataSource, type DataFile } from "./data";
 import { D1TrialStore, MemoryTrialStore, SIWX_HEADER, SIWX_KEY, TRIAL_LIMITS, trialHint, wantsTrial, decodeSiwx, siwxChallenge, trialEligible, trialIpHash, usdcBalance, verifySiwx, trialChains, xrplTrialAccount, type TrialStore } from "./trial";
 import { D1DemandTrialStore, MemoryDemandTrialStore, DEMAND_TRIAL_HEADER, demandTrialEligible, readDemandTrialKey, hashDemandTrialKey, demandTrialAccess, type DemandTrialStore } from "./demand_trial";
-import { makeReplayGuard, json, oversizePaymentHeader, requirePayment, paymentRequiredResponse, staleRefusal, HEADER_PAYMENT_SIGNATURE, HEADER_X_PAYMENT, assetLabel, isEvmRequirement, isStellarRequirement, type PaywallDeps, type PaymentRequirements, type Quote, type Settlement } from "./x402";
+import { makeReplayGuard, json, oversizePaymentHeader, requirePayment, paymentRequiredResponse, staleRefusal, HEADER_PAYMENT_SIGNATURE, HEADER_X_PAYMENT, assetLabel, isEvmRequirement, isIncentivRequirement, isStellarRequirement, type PaywallDeps, type PaymentRequirements, type Quote, type Settlement } from "./x402";
 import { PAID_ENDPOINTS, endpointFor } from "./catalog";
 import { bazaarExtension, resourceDescription, serviceMeta } from "./bazaar";
 import { indexDoc, indexHtml, openApi, skillMd, wellKnownX402, vendorReportHtml, VERSION, agentSkillsIndex } from "./docs";
@@ -822,6 +822,7 @@ export function createApp(env: Env, opts: AppOptions = {}): App {
         amountsIou: Object.fromEntries(config.ious.map((o) => [o.symbol, usdOverride])),
         amountEvm: config.evm ? usdcToAtomic(usdOverride) : undefined,
         amountStellar: config.stellar ? usdcToStroops(usdOverride) : undefined,
+        amountIncentiv: config.incentiv?.routes.includes(route) ? usdcToAtomic(usdOverride) : undefined,
         usd: usdOverride,
       };
     }
@@ -833,6 +834,7 @@ export function createApp(env: Env, opts: AppOptions = {}): App {
       amountsIou: Object.fromEntries(config.ious.map((o) => [o.symbol, o.prices[route]])),
       amountEvm: config.evm?.amounts[route],
       amountStellar: config.stellar?.amounts[route],
+      amountIncentiv: config.incentiv?.routes.includes(route) ? config.incentiv.amounts[route] : undefined,
       usd: config.evm?.prices[route] ?? config.ious.find((o) => o.symbol === "RLUSD")?.prices[route],
     };
   }
@@ -1966,6 +1968,7 @@ export function createApp(env: Env, opts: AppOptions = {}): App {
         amountsIou: pf.amountsIou,
         amountEvm: pf.amountEvm,
         amountStellar: pf.amountStellar,
+        amountIncentiv: pf.amountIncentiv,
         description: resourceDescription(route, `Lumi API ${endpoint.template}: ${endpoint.summary}`, { usd }),
         resourceUrl: route === "receipts" ? receiptsResourceUrl(base) : `${base}${path}`,
         bazaar: bazaarExtension(route, undefined, probeQuery, usd),
@@ -2005,6 +2008,7 @@ export function createApp(env: Env, opts: AppOptions = {}): App {
       amountsIou: pf.amountsIou,
       amountEvm: pf.amountEvm,
       amountStellar: pf.amountStellar,
+      amountIncentiv: pf.amountIncentiv,
       description: resourceDescription(
         route,
         `Lumi API ${endpoint.template}: ${endpoint.summary}`,
@@ -2099,7 +2103,19 @@ export function createApp(env: Env, opts: AppOptions = {}): App {
         if (ctx) ctx.waitUntil(p);
       }
       const evm = isEvmRequirement(paid);
-      const payment = isStellarRequirement(paid)
+      const payment = isIncentivRequirement(paid)
+        ? {
+            transaction: s.transaction,
+            network: s.network,
+            payer: s.payer ?? null,
+            asset: "USDC",
+            amount: atomicToUsdc(paid.amount),
+            amount_atomic: paid.amount,
+            token: paid.asset,
+            scheme: paid.scheme,
+            explorer: s.transaction && config.incentiv ? `${config.incentiv.explorer}${s.transaction}` : null,
+          }
+        : isStellarRequirement(paid)
         ? {
             transaction: s.transaction,
             network: s.network,

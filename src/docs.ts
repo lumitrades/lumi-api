@@ -698,6 +698,21 @@ export function paymentNetworks(cfg: Config) {
       payload: "signed SEP-41 USDC transfer (Soroban auth entry); fees sponsored by the facilitator (@x402/stellar, @x402/fetch)",
     });
   }
+  if (cfg.incentiv) {
+    out.push({
+      network: cfg.incentiv.network,
+      name: `${cfg.incentiv.networkName} Mainnet`,
+      schemes: ["incentiv-eoa-tx", "incentiv-userop"],
+      assets: ["USDC"],
+      token: cfg.incentiv.asset,
+      decimals: cfg.incentiv.decimals,
+      accepts_index: "last two entries",
+      routes: cfg.incentiv.routes,
+      pay_to: cfg.incentiv.payTo,
+      facilitator: cfg.incentiv.facilitatorUrl,
+      payload: "incentiv-eoa-tx: signed EIP-1559 USDC transfer (gas in CENT); incentiv-userop: signed ERC-4337 user operation from an Incentiv smart account (@incentiv/x402)",
+    });
+  }
   return out;
 }
 
@@ -738,6 +753,19 @@ function assetsInfo(cfg: Config) {
       accepts_index: ix.stellar,
       pay_to: cfg.stellar.payTo,
       note: "Signed SEP-41 transfer on the USDC contract; the facilitator sponsors the network fee. Payer needs a USDC trustline and balance on Stellar.",
+    });
+  }
+  if (cfg.incentiv) {
+    out.push({
+      symbol: "USDC",
+      name: `Bridged USDC on ${cfg.incentiv.networkName} Mainnet`,
+      network: cfg.incentiv.network,
+      asset: cfg.incentiv.asset,
+      unit: 'atomic units (6 decimals) in accepts[].amount (e.g. "20000" = 0.02 USDC)',
+      accepts_index: "last two entries",
+      routes: cfg.incentiv.routes,
+      pay_to: cfg.incentiv.payTo,
+      note: "Incentiv x402 schemes (incentiv-eoa-tx, incentiv-userop): a direct USDC transfer by the payer. The buyer pays network gas (CENT, or USDC through the paymaster for a smart account); no processing fee.",
     });
   }
   return out;
@@ -902,6 +930,13 @@ The same 402 lists \`{ scheme: "exact", network: "${cfg.stellar.network}", asset
 Sign a SEP-41 \`transfer(from, payTo, amount)\` on the USDC contract (auth entry only) and retry with \`PAYMENT-SIGNATURE: base64(JSON{ x402Version: 2, accepted: <that entry, unchanged>, payload: { transaction: "<XDR>" } })\`.
 Lumi's facilitator (${cfg.stellar.facilitatorUrl}, OpenZeppelin Channels) verifies it, sponsors the fee and submits it: your account needs a USDC trustline and balance, no extra XLM. Same rules: one invoice, one payment, never charged when Lumi cannot answer.
 \`@x402/fetch\` + \`@x402/stellar\` (\`createEd25519Signer\`, \`ExactStellarScheme\`, network \`${cfg.stellar.network}\`) do this for you; register only the Stellar scheme so the client picks this option.
+` : ""}${cfg.incentiv ? `
+### Paying with USDC on ${cfg.incentiv.networkName} Mainnet (${cfg.incentiv.routes.join(", ")}; the last two accepts[] entries)
+
+On ${cfg.incentiv.routes.map((r) => `\`${r}\``).join(", ")} the same 402 also lists two Incentiv options with the same invoice: \`{ scheme: "incentiv-eoa-tx", network: "${cfg.incentiv.network}", asset: "${cfg.incentiv.asset}", amount: "<atomic USDC, 6 decimals: 20000 = 0.02>", payTo: "${cfg.incentiv.payTo}", maxTimeoutSeconds: ${Math.min(cfg.invoiceTtlSeconds, 300)}, extra: { invoiceId, symbol: "USDC", decimals: 6 } }\` and the same with \`scheme: "incentiv-userop"\` and \`extra.entryPoint: "${cfg.incentiv.entryPoint}"\`.
+USDC on Incentiv has no EIP-3009, so these are Incentiv's own x402 v2 schemes: a standard wallet signs a USDC \`transfer\` transaction (gas in CENT), or an Incentiv smart account signs a user operation (gas in USDC through the paymaster, or CENT). Echo the entry back unchanged as \`accepted\`.
+Incentiv's facilitator (${cfg.incentiv.facilitatorUrl}) verifies and submits it; it charges no processing fee and the buyer pays network gas. Same rules: one invoice, one payment, never charged when Lumi cannot answer.
+\`@incentiv/x402\` with \`@x402/core\` (\`IncentivEoaTxClientScheme\` or \`IncentivUserOpClientScheme\`, network \`${cfg.incentiv.network}\`) does this for you.
 ` : ""}
 
 ## Example: TypeScript / Node (npm \`x402-xrpl\`)

@@ -113,6 +113,8 @@ export interface Quote {
   amountEvm?: string;
   /** Optional Stellar USDC price in atomic units (7 decimals); offered when cfg.stellar is set. */
   amountStellar?: string;
+  /** Optional Incentiv Mainnet USDC price in atomic units (6 decimals); offered when cfg.incentiv is set (its routes only). */
+  amountIncentiv?: string;
   description: string;
   resourceUrl: string;
   /** x402 Bazaar discovery extension for this route (see bazaar.ts); a generic GET/JSON declaration when absent. */
@@ -211,7 +213,8 @@ function quoteAmounts(cfg: Config, quote: Quote): string {
   const ious = offeredIous(cfg, quote).map(([o, amt]) => `,${o.symbol}:${o.currency}:${o.issuer}:${amt}`).join("");
   const evm = cfg.evm && quote.amountEvm ? `,EVM:${cfg.evm.network}:${cfg.evm.asset}:${cfg.evm.payTo}:${quote.amountEvm}` : "";
   const st = cfg.stellar && quote.amountStellar ? `,STELLAR:${cfg.stellar.network}:${cfg.stellar.asset}:${cfg.stellar.payTo}:${quote.amountStellar}` : "";
-  return `XRP:${quote.amountDrops}${ious}${evm}${st}`;
+  const inc = cfg.incentiv && quote.amountIncentiv ? `,INCENTIV:${cfg.incentiv.network}:${cfg.incentiv.asset}:${cfg.incentiv.payTo}:${quote.amountIncentiv}` : "";
+  return `XRP:${quote.amountDrops}${ious}${evm}${st}${inc}`;
 }
 
 function offeredIous(cfg: Config, quote: Quote): [IouOption, string][] {
@@ -407,8 +410,40 @@ export function buildAccepts(cfg: Config, quote: Quote, invoiceId: string): Paym
   }
   const st = buildStellarRequirement(cfg, quote, invoiceId);
   if (st) out.push(st);
+  out.push(...buildIncentivRequirements(cfg, quote, invoiceId));
   return out;
 }
+
+/**
+ * Incentiv Mainnet USDC options (last, after Stellar; only on cfg.incentiv.routes): one entry per Incentiv x402 scheme,
+ * `incentiv-eoa-tx` (a standard wallet signs a USDC transfer transaction and pays gas in CENT) and `incentiv-userop`
+ * (an Incentiv smart account signs a user operation; `extra.entryPoint` is required by the scheme). `amount` has 6
+ * decimals. `extra.invoiceId` binds the payment to this quote; Incentiv clients echo `accepted` unchanged and the
+ * facilitator ignores extra keys it does not use.
+ */
+export function buildIncentivRequirements(cfg: Config, quote: Quote, invoiceId: string): PaymentRequirements[] {
+  const inc = cfg.incentiv;
+  if (!inc || !quote.amountIncentiv) return [];
+  const base = {
+    network: inc.network,
+    amount: quote.amountIncentiv,
+    asset: inc.asset,
+    payTo: inc.payTo,
+    // The Incentiv facilitator caps the payment window at 300 s.
+    maxTimeoutSeconds: Math.min(cfg.invoiceTtlSeconds, INCENTIV_MAX_TIMEOUT_SECONDS),
+  };
+  return [
+    { scheme: "incentiv-eoa-tx", ...base, extra: { invoiceId, symbol: "USDC", decimals: inc.decimals } },
+    { scheme: "incentiv-userop", ...base, extra: { entryPoint: inc.entryPoint, invoiceId, symbol: "USDC", decimals: inc.decimals } },
+  ];
+}
+
+export const INCENTIV_MAX_TIMEOUT_SECONDS = 300;
+const INCENTIV_SCHEMES = new Set(["incentiv-eoa-tx", "incentiv-userop"]);
+
+/** True for an Incentiv Mainnet option (its own schemes on eip155:24101; never the Base `exact` EVM flow). */
+export const isIncentivRequirement = (r: { network?: unknown; scheme?: unknown }) =>
+  r.network === "eip155:24101" || (typeof r.scheme === "string" && INCENTIV_SCHEMES.has(r.scheme));
 
 /**
  * Stellar USDC option (after the XRPL options): x402 v2 `exact` scheme on Stellar (@x402/stellar): the buyer signs a
@@ -459,7 +494,9 @@ export function isCdpOnlyQuote(cfg: Config, quote: Pick<Quote, "routeKey">): boo
   return !!cfg.evm && cfg.evm.cdpOnlyRoutes.includes(quoteRoute(quote));
 }
 
-export const isEvmRequirement = (r: { network?: unknown }) => typeof r.network === "string" && r.network.startsWith("eip155:");
+/** Base (EIP-3009 `exact`) options. Incentiv is also eip155 but has its own schemes and flow (isIncentivRequirement). */
+export const isEvmRequirement = (r: { network?: unknown; scheme?: unknown }) =>
+  typeof r.network === "string" && r.network.startsWith("eip155:") && !isIncentivRequirement(r);
 
 /** Human label for a requirement's asset. */
 export function assetLabel(req: PaymentRequirements): string {
@@ -593,6 +630,19 @@ function decodePaymentPayload(header: string): PaymentPayload | null {
 }
 
 function sameRequirements(a: PaymentRequirements, b: PaymentRequirements): boolean {
+  if (isIncentivRequirement(a) || isIncentivRequirement(b)) {
+    const lc = (v: unknown) => String(v ?? "").toLowerCase();
+    return (
+      a.scheme === b.scheme &&
+      a.network === b.network &&
+      String(a.amount) === String(b.amount) &&
+      lc(a.asset) === lc(b.asset) &&
+      lc(a.payTo) === lc(b.payTo) &&
+      Number(a.maxTimeoutSeconds) === Number(b.maxTimeoutSeconds) &&
+      a.extra?.invoiceId === b.extra?.invoiceId &&
+      lc(a.extra?.entryPoint) === lc(b.extra?.entryPoint)
+    );
+  }
   if (isStellarRequirement(a) || isStellarRequirement(b)) {
     return (
       a.scheme === b.scheme &&
@@ -684,6 +734,7 @@ export function quoteUsd(quote: Quote): number | undefined {
   if (iou && Number.isFinite(Number(iou))) return Number(iou);
   if (quote.amountEvm && /^\d+$/.test(quote.amountEvm)) return Number(quote.amountEvm) / 1e6;
   if (quote.amountStellar && /^\d+$/.test(quote.amountStellar)) return Number(quote.amountStellar) / 1e7;
+  if (quote.amountIncentiv && /^\d+$/.test(quote.amountIncentiv)) return Number(quote.amountIncentiv) / 1e6;
   return undefined;
 }
 
@@ -847,7 +898,8 @@ async function requirePaymentOnce(
   if (await deps.replay.isUsed(invoiceId)) {
     return paymentRequiredResponse(cfg, quote, "invoice_already_used");
   }
-  // Base (EVM) payments take their own path; everything below is the unchanged XRPL flow.
+  // Incentiv, Base (EVM) and Stellar payments take their own paths; everything below is the unchanged XRPL flow.
+  if (isIncentivRequirement(expected)) return requireIncentivPayment(payload, expected, invoiceId, check.expiresAt, cfg, deps, quote, serve);
   if (isEvmRequirement(expected)) return requireEvmPayment(payload, expected, invoiceId, check.expiresAt, cfg, deps, quote, serve);
   if (isStellarRequirement(expected)) return requireStellarPayment(payload, expected, invoiceId, check.expiresAt, cfg, deps, quote, serve);
 
@@ -1431,6 +1483,156 @@ async function requireStellarPayment(
     payer: settlement.payer,
     tx,
     facilitator: "openzeppelin",
+  });
+
+  const resp = await serve(settlement, expected);
+  const out = new Response(resp.body, resp);
+  out.headers.set(HEADER_PAYMENT_RESPONSE, settleResp.headers.get(HEADER_PAYMENT_RESPONSE) || encodeHeader(settlement));
+  out.headers.set("Cache-Control", "no-store");
+  return out;
+}
+
+// ---------------------------------------------------------------- Incentiv flow
+
+const HEX32_RE = /^0x[0-9a-fA-F]{64}$/;
+const SIGNED_TX_RE = /^0x02[0-9a-fA-F]+$/;
+/** Facilitator answers that mean "maybe submitted, retry the same payload" (Incentiv spec 2.3 / reason codes). */
+const INCENTIV_RETRY_SAME = new Set(["settle_timeout", "settle_unrecorded"]);
+/** Answers where the payment may have executed or still land: never re-quote, never serve. */
+const INCENTIV_UNKNOWN = new Set(["settle_timeout", "settle_unrecorded", "already_settling", "unexpected_settle_error"]);
+/** Settle attempts for one paid request (the first plus one retry of the same payload after settle_timeout). */
+export const INCENTIV_SETTLE_ATTEMPTS = 2;
+
+/** A stable key for one signed Incentiv payment, so it can never be redeemed against two invoices. null = malformed. */
+async function incentivAuthorizationKey(scheme: string, p: Record<string, unknown> | undefined): Promise<string | null> {
+  if (!p || typeof p !== "object") return null;
+  if (scheme === "incentiv-eoa-tx") {
+    const tx = p.signedTransaction;
+    if (typeof tx !== "string" || tx.length < 20 || tx.length > 4_000 || !SIGNED_TX_RE.test(tx)) return null;
+    return `incentiv:eoa:${await sha256Hex(tx.toLowerCase())}`;
+  }
+  if (scheme === "incentiv-userop") {
+    const op = p.userOperation;
+    const ok =
+      op && typeof op === "object" && !Array.isArray(op) &&
+      typeof p.userOpHash === "string" && HEX32_RE.test(p.userOpHash) &&
+      typeof p.paymentId === "string" && HEX32_RE.test(p.paymentId) &&
+      Number.isInteger(p.validUntil) && (p.validUntil as number) > 0;
+    if (!ok) return null;
+    return `incentiv:userop:${(p.userOpHash as string).toLowerCase()}`;
+  }
+  return null;
+}
+
+/**
+ * Incentiv Mainnet USDC settlement through Incentiv's keyless x402 facilitator (POST /verify, /settle; no API key, no
+ * processing fee; the buyer pays network gas). Same guarantees as the other rails: the facilitator gets the requirements
+ * exactly as offered (never the client's echo), the invoice and the signed payment are each claimed once before settlement,
+ * and data is served only after `/settle` reports success. Per the Incentiv spec, `settle_timeout` / `settle_unrecorded`
+ * mean "retry the same payload": Lumi retries once itself (the buyer never re-signs); if the outcome is still unknown the
+ * buyer gets 409 settlement_status_unknown, never a fresh quote.
+ */
+async function requireIncentivPayment(
+  payload: PaymentPayload,
+  expected: PaymentRequirements,
+  invoiceId: string,
+  expiresAt: number,
+  cfg: Config,
+  deps: PaywallDeps,
+  quote: Quote,
+  serve: (settlement: Settlement, paid: PaymentRequirements) => Promise<Response> | Response,
+): Promise<Response> {
+  const inc = cfg.incentiv!;
+  const authKey = await incentivAuthorizationKey(expected.scheme, payload.payload);
+  if (!authKey) return paymentRequiredResponse(cfg, quote, "invalid_incentiv_payload");
+  if (await deps.replay.isUsed(authKey)) return paymentRequiredResponse(cfg, quote, "authorization_already_used");
+
+  const body = JSON.stringify({ x402Version: 2, paymentPayload: { ...payload, accepted: expected }, paymentRequirements: expected });
+  const post = (phase: "verify" | "settle") =>
+    deps.fetch(`${inc.facilitatorUrl}/${phase}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body,
+    });
+
+  // ---- verify (no state change at the facilitator; no money moves)
+  let verifyResp: Response;
+  try {
+    verifyResp = await post("verify");
+  } catch {
+    return transient("facilitator_unavailable");
+  }
+  if (verifyResp.status === 401 || verifyResp.status === 403 || verifyResp.status === 408 || verifyResp.status === 429 || verifyResp.status >= 500) {
+    deps.log?.({ event: "x402_incentiv_facilitator", phase: "verify", status: verifyResp.status });
+    return transient("facilitator_unavailable", verifyResp.headers.get("Retry-After"));
+  }
+  const v = (await verifyResp.json().catch(() => null)) as Record<string, unknown> | null;
+  if (verifyResp.status !== 200 || !v || typeof v.isValid !== "boolean") {
+    deps.log?.({ event: "x402_incentiv_facilitator", phase: "verify", status: verifyResp.status, error: typeof v?.error === "string" ? v.error.slice(0, 80) : undefined });
+    return json(502, { error: "invalid_verify_response", retryable: false, phase: "verify", settlementAttempted: false });
+  }
+  if (!v.isValid) return paymentRequiredResponse(cfg, quote, `verify_failed:${String(v.invalidReason || "verify_failed")}`);
+  const verifiedPayer = typeof v.payer === "string" ? v.payer : undefined;
+
+  // ---- one-time redemption: the invoice and the signed payment
+  const ttl = Math.max(60, Math.ceil((expiresAt - Date.now()) / 1000) + 60);
+  try {
+    if (!(await deps.replay.claim(invoiceId, ttl))) return paymentRequiredResponse(cfg, quote, "invoice_already_used");
+    // 7 days: the facilitator keeps its own settlement claims that long.
+    if (!(await deps.replay.claim(authKey, Math.max(ttl, 7 * 86_400)))) return paymentRequiredResponse(cfg, quote, "authorization_already_used");
+  } catch {
+    return transient("invoice_guard_unavailable");
+  }
+  const stale = staleRefusal(quote);
+  if (stale) return stale;
+
+  // ---- settle (the facilitator submits the payer's signed transfer on Incentiv and waits for the receipt, <= 60 s)
+  let settleResp: Response | null = null;
+  let s: Record<string, unknown> | null = null;
+  for (let attempt = 1; attempt <= INCENTIV_SETTLE_ATTEMPTS; attempt++) {
+    try {
+      settleResp = await post("settle");
+    } catch {
+      return settlementUnknown();
+    }
+    s = (await settleResp.json().catch(() => null)) as Record<string, unknown> | null;
+    const reason = String(s?.errorReason ?? "");
+    if (settleResp.status === 200 && s && s.success === false && INCENTIV_RETRY_SAME.has(reason) && attempt < INCENTIV_SETTLE_ATTEMPTS) {
+      deps.log?.({ event: "x402_incentiv_settle_retry", reason, attempt });
+      continue;
+    }
+    break;
+  }
+  if (!settleResp || !s || typeof s.success !== "boolean") return settlementUnknown();
+  const tx = typeof s.transaction === "string" ? s.transaction : "";
+  if (!s.success || settleResp.status !== 200) {
+    const reason = String(s.errorReason ?? "unknown");
+    const definite = settleResp.status === 200 && !s.success && !tx && !INCENTIV_UNKNOWN.has(reason);
+    if (!definite) {
+      deps.log?.({ event: "x402_incentiv_settle_unknown", status: settleResp.status, reason: reason.slice(0, 60) });
+      return settlementUnknown();
+    }
+    return paymentRequiredResponse(cfg, quote, `settle_failed:${reason}`);
+  }
+  if (!tx) return settlementUnknown();
+  const settlement: Settlement = {
+    success: true,
+    transaction: tx,
+    network: String(s.network || expected.network),
+    payer: typeof s.payer === "string" ? s.payer : verifiedPayer,
+  };
+  deps.log?.({ event: "x402_settled", route: quote.routeKey, asset: "USDC", amount: expected.amount, network: settlement.network, tx, facilitator: "incentiv", scheme: expected.scheme });
+  await emitSale(deps, {
+    route: quote.routeKey.split(":")[0],
+    routeKey: quote.routeKey,
+    rail: "incentiv",
+    network: settlement.network,
+    asset: "USDC",
+    amount: (Number(expected.amount) / 1e6).toFixed(6).replace(/0+$/, "").replace(/\.$/, ""),
+    usd: quoteUsd(quote),
+    payer: settlement.payer,
+    tx,
+    facilitator: "incentiv",
   });
 
   const resp = await serve(settlement, expected);

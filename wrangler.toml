@@ -56,6 +56,13 @@ STELLAR_NETWORK = "stellar:pubnet"
 STELLAR_PAY_TO = "GCKTH26VNR4H4WLCXS5DX6563XRQQXWP5QKQWFD6CHOGTZJ2N5GKBU2L" # Lumi's Stellar wallet (address only)
 STELLAR_FACILITATOR_URL = "https://channels.openzeppelin.com/x402"
 ACCEPT_STELLAR_USDC = "true"                              # funded 2026-10-23 (3.3 XLM + USDC trustline); "false" turns the option off
+# Incentiv Mainnet USDC over x402 (eip155:24101, schemes incentiv-eoa-tx + incentiv-userop): offered last, on the full
+# vendor report only, same USD price as Base USDC. Facilitator: Incentiv's hosted one (keyless, no processing fee, buyer pays gas).
+# Pay-to reuses Lumi's Base receiving EOA (same key controls the same address on any EVM chain). Address only.
+INCENTIV_PAY_TO = "0x5E617bac19912e6d212CB303ae84655E9E203532"
+INCENTIV_FACILITATOR_URL = "https://x402.incentiv.io"
+INCENTIV_ROUTES = "vendor_report"
+ACCEPT_INCENTIV_USDC = "true"                             # "false" turns the Incentiv option off
 # XRP options are priced from a live XRP/USD rate (median of several sources, cached 5 min, then last-known, then fixed PRICE_<R>_XRP).
 XRP_PRICING = "live"
 SALES_ALERT_FROM = "hello@lumitrades.io"                  # sender for the private sale alert; the recipient is a secret (SALES_ALERT_EMAIL)
